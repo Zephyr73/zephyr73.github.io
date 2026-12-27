@@ -67,7 +67,7 @@ PLC MCU — Artery AT32F435 (ARM Cortex-M4F · 216 MHz · 1 MB Flash · 512 KB S
    • 0x08000000..0x08007FFF  32 KB   Vendor Bootloader (FAP-locked — NEVER TOUCH)
    • 0x08008000..0x080B67FF  714 KB  Stock PLC v1.1.1 (only 43 whitelisted bytes patched)
    • 0x080B6800..0x080FE7FF  288 KB  Custom C/Thumb-2 extension (live_ext: 4,100 B)
-   • 0x080FE800..0x080FFFFF  6 KB    3 × 2 KB wear-leveled eeconfig (HARD LIMIT <= 0xF6800)
+   • 0x080FE800..0x080FFFFF  6 KB    3 × 2 KB wear-leveled eeconfig (HARD LIMIT ≤ 0xF6800)
 ```
 
 ### Internal SRAM Layout (512 KB: `0x20000000..0x2007FFFF`)
