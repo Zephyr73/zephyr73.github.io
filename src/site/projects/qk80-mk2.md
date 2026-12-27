@@ -2,13 +2,11 @@
 layout: base.njk
 permalink: /projects/qk80-mk2/
 title: QK80 MK2 Keyboard SDK
-description: QK80 MK2 Keyboard SDK is a host-side SDK and CLI for the QwertyKeys QK80 MK2
-  keyboard's 320x172 LCD screen and 7x7 Matrix LED panel. The wire protocol was
-  reverse-engineered from the official browser configurator and documented in a
-  400-line PROTOCOL.md, producing uploads that are byte-for-byte identical to the
-  official tool. It supports image, GIF animation, and slideshow uploads, Matrix
-  LED pattern control with firmware hue-wheel compensation, and clock, light-
-  power, and sleep-mode settings over both CDC serial and VIA HID transports.
+description: QK80 MK2 Keyboard SDK is a host-side SDK, CLI, and dual-MCU reverse-engineering
+  reference for the QwertyKeys QK80 MK2 keyboard's 320x172 LCD screen and 7x7 Matrix LED
+  panel. The USB wire protocol and v1.1.1 Master (Nordic nRF52840) + PLC (Artery AT32F435)
+  firmware architecture are documented in PROTOCOL.md and FIRMWARE.md, producing uploads
+  byte-for-byte identical to the official configurator over both CDC serial and VIA HID.
 repo: https://github.com/Zephyr73/qk80mk2
 category: Python • Reverse Engineering
 date: 2026-08-14
@@ -28,6 +26,11 @@ An MIT-licensed, host-side SDK and CLI for the QwertyKeys QK80 MK2 keyboard's
 browser configurator so it produces byte-for-byte identical output.
 
 Open source: [github.com/Zephyr73/qk80mk2](https://github.com/Zephyr73/qk80mk2)
+
+> **QK80 MK2 Ecosystem:** Stock QSPI flash uploads (`ABKT`/`ANIT`) are ideal for static themes and animations, but polling them continuously causes unnecessary NAND flash wear. For real-time, zero-flash-wear streaming widgets (music, game art, weather, system telemetry), see the companion **"Live" ecosystem**:
+>
+> - **[QK80 MK2 Live Display Custom Firmware](/projects/qk80-mk2-custom-firmware/)** — Adds a 5th `"Live"` SRAM display theme to the AT32F435 PLC MCU (zero QSPI writes, 3 hardware rescue parachutes, reversible to stock `v1.1.1`).
+> - **[QK80 MK2 Live Display App & Plugins](/projects/qk80-mk2-plugins/)** — Portable native Rust GUI/tray app & CLI, Python plugin SDK (`qk80_sdk`), GitHub Marketplace, and 8 live plugins targeting the `"Live"` theme.
 
 ---
 
@@ -167,11 +170,12 @@ screen" command, which is what makes byte-identical output achievable.
 
 The encode path is: **scale → RGB565/HSV → header + magic → bytes**.
 
-### The 500-frame animation ceiling
+### Animation frame ceilings
 
-The firmware caps animations at 500 frames. The encoder enforces this via
+The stock firmware enforces per-screen animation ceilings: **300 frames** for
+`theme` (`ANIT`) and **500 frames** for `custom` (`ANIM`). The encoder exposes
 `max_frames`, and a GIF can be converted directly — `gif_to_video(gif,
-max_frames=500)` — so oversized GIFs degrade gracefully instead of failing
+max_frames=300)` — so oversized GIFs degrade gracefully instead of failing
 mid-upload.
 
 ### API surface for other programs
@@ -247,20 +251,51 @@ custom-value commands (`0x07`/`0x08`/`0x09`):
 
 ---
 
-## Firmware Forensics
+## Dual-MCU Firmware Reverse Engineering (`FIRMWARE.md`)
 
-Beyond the host protocol, `FIRMWARE.md` documents a second reverse-engineering
-effort on the keyboard's firmware itself:
+Beyond the host USB protocol, `FIRMWARE.md` (~790 lines) documents a complete,
+address-verified disassembly of both `v1.1.1` (`2025-03-21`) firmware images
+inside the QK80 MK2, laying the technical foundation for the
+[custom `"Live"` firmware](/projects/qk80-mk2-custom-firmware/):
 
-- **Master controller** — Cortex-M0, Sonix SN32F26x
-- **PLC screen** — Cortex-M4F, Artery AT32F435 running an LVGL-8.x-style UI
-  toolkit
-- **Applicative structure** — page/app/theme class tables extracted, including
-  the fledgling Flappy Bird app's anatomy
+```text
+  USB-C (Host PC · VID 0x514B / PID 0x4D02 · HID 0/1/2 + CDC-ACM)
+        ▼
+┌───────────────────────────────────────────┐
+│  Master MCU — Nordic nRF52840 (Cortex-M4F)│
+│  App @ 0x00027000 · SoftDevice S140       │
+│  113,920 B · UF2 family 0x514B4D02        │
+│  Owns: USB-C, BLE, 2.4G radio, VIA/CDC,   │
+│        6×16 key matrix scanner (P0/P1)    │
+└──────────────────┬────────────────────────┘
+                   │ Internal UART (921,600 baud, 8N1)
+                   │ Frame: [0x02, cmd, len, payload...]
+                   ▼
+┌───────────────────────────────────────────┐
+│  Screen/PLC MCU — Artery AT32F435 (M4F)   │
+│  216 MHz · 512 KB SRAM · 1 MB Flash       │
+│  App @ 0x08008000 · 714,752 B · LVGL 8.x  │
+│  UF2 family 0x514B4D50                    │
+│  Owns: 320×172 LCD (SPI2+DMA),            │
+│        128 MB QSPI NAND (QSPI1+DMA1),     │
+│        7×7 Matrix LED (WS2812, TIM3+DMA2),│
+│        Per-key RGB (IS31FL3741 @ I2C2),   │
+│        External RTC (PCF8563 @ I2C2),     │
+│        ERTC backup regs (BPR5 boot magic) │
+└───────────────────────────────────────────┘
+```
 
-Shipping tools `uf2_extract.py` and `fw_analyze.py` automate firmware-image
-probing, so future firmware revisions can be diffed and documented without
-manual disassembly.
+- **Standard Microsoft UF2 containers:** Both Master and PLC images are
+  unsigned, unencrypted ARM GCC + newlib Thumb-2 binaries packed into 512-byte
+  UF2 blocks (256-byte payloads) with distinct family IDs.
+- **Full Master & PLC maps:** Documents the nRF52840 USB descriptors, active-low
+  6×16 key matrix GPIO pinout, debouncer vtables, internal 921,600-baud UART
+  relay protocol, LVGL 8.x `wxa_*` page/app/theme class tables (including the
+  built-in Flappy Bird app), embedded `XWFP` asset packs, and safe bootloader /
+  FAP flashing constraints.
+- **Automated analysis tools:** `uf2_extract.py` and `fw_analyze.py` extract
+  raw binaries from UF2 images and probe vector tables, strings, and sections so
+  future firmware revisions can be diffed without manual disassembly.
 
 ---
 

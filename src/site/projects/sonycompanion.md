@@ -26,6 +26,16 @@ Open source: [github.com/Zephyr73/SonyCompanion](https://github.com/Zephyr73/Son
 
 ---
 
+## What It Does
+
+- **Bluetooth Link, GPS Geotagging & Wi-Fi Wake:** Pair over BLE, stream phone GPS coordinates in the background, wake the camera's Wi-Fi AP on demand, and monitor BLE, Wi-Fi, and USB-C Remote links from one **Connect** hub.
+- **30fps PC Remote Live View:** Real-time viewfinder over Wi-Fi or USB-C with Touch AF, live exposure/AF/WB HUD controls, remote shutter/video triggers, and an adaptive landscape rail.
+- **Non-Blocking Dual-Slot Media Transfer:** Browse both SD card slots newest-first without locking the camera from shooting, inspect EXIF metadata and pinch-to-zoom previews, and stream full-resolution JPEG/RAW/video directly into Android `MediaStore`.
+- **Creative Looks & 25-Parameter Picture Profiles Studio:** Create, preview with a linear-light + OKLCH color simulator and live tone curve, back up to JSON, and apply looks/profiles + White Balance with 1-tap blocker recovery and Undo.
+- **Built-In Protocol Diagnostics & Verified Updates:** Channel-scoped BLE/USB/Wi-Fi telemetry, live `0x9209` camera property probes with privacy-redacted exports, and SHA-256 + certificate-verified GitHub Release updates.
+
+---
+
 ## Screenshots
 
 |                                                      Connect                                                      |                                                           Live                                                           |                                                    Transfer                                                     |
@@ -59,7 +69,8 @@ Instead, SonyCompanion uses CrSDK strictly as an API and property reference — 
 | Transports            | BLE GATT, PTP/IP (:15740)          | SSH port 22 via JSch (0.2.24) TOFU  |
 |                       | USB Host Bulk PTP                  | Zero temp-file MediaStore streaming |
 | Concurrency           | MediaSessionActor                  | 3-tier priority scheduler           |
-|                       | SonyRemoteActor, CameraSessionHost | Mutual-exclusion PTP slot handoff   |
+|                       | SonyRemoteSession                  | Mutual-exclusion PTP slot handoff   |
+|                       | CameraSessionHost                  | (exclusive single-session control)  |
 | Persistence           | Room 2.7.1 (schema v5)             | v4 SAF JSON backups ("wt" truncate) |
 |                       | AndroidKeyStore AES-256-GCM        | Encrypted Wi-Fi/SSH credentials     |
 | Color Preview Engine  | Linear-light + OKLab / OKLCH       | Official Sony PP OETFs + 10-swatch  |
@@ -142,7 +153,7 @@ Whenever the user switches to **Live View**, applies a **Creative Look / Picture
 
 ### 2. Wi-Fi Modes, Pure-FOSS QR Scanning & SSH Access Authentication
 
-All three Wi-Fi connection modes live together on the **Connect** tab (other tabs show a clean modal pointing back to **Connect** instead of duplicating credential UI):
+All three Wi-Fi connection modes live together on the **Connect** tab alongside BLE pairing/GPS sync and an automatic **USB-C Remote** status card when a camera is attached over OTG (other tabs show a clean modal pointing back to **Connect** instead of duplicating credential UI):
 
 1. **Wake via Bluetooth:** Uses `WifiNetworkSpecifier` (with `NET_CAPABILITY_INTERNET` removed) and explicitly passes `network.socketFactory` to both `Socket` and `JSch` so Android doesn't silently route `192.168.122.1` over cellular mobile data.
 2. **Pure-FOSS QR Scanner (`QrScannerDialog`):** Replaced the proprietary Google Play Services code scanner with an in-app **CameraX (`1.5.3`) + ZXing (`3.5.4`)** scanner featuring 16:9 luma analysis, dark/inverted matrix fallback, torch toggle, and unified permission prompts. `SonyQrParser` parses both Sony's custom `W01:S:...;P:...;C:...;M:...;` format and standard `WIFI:` codes.
@@ -155,7 +166,7 @@ All three Wi-Fi connection modes live together on the **Connect** tab (other tab
 - **30fps Viewfinder Streaming (`0xFFFFC002`):** Runs on a dedicated `SonyRemoteActor` thread negotiating Sony's SDIO v2/v3 handshake (`0x9201`/`0x9202`). `SonyLiveViewParser.extractJpegSlice` extracts a zero-copy `JpegSlice` without duplicating ~100 KB buffers per frame.
 - **Zero-Recomposition Frame Pipeline:** `LiveViewController` decodes frames into a triple-buffered `inBitmap` pool and publishes them on an isolated `liveViewFrame: StateFlow<LiveViewFrameBitmap>`, collected exclusively by `ViewfinderBitmapLayer` so exposure HUD widgets never recompose on frame ticks.
 - **Event-Driven Property Sync:** Asynchronous PTP/IP `PKT_EVENT` notifications (`0xC203` / `0x4006`) and USB Interrupt IN events wake `SonyRemoteActor` for immediate `0x9209` refreshes, allowing idle polling to drop from `1.5 s` to `3.5 s`.
-- **Full Remote Controls:** Dynamic `0x9209`-driven HUD for Aperture (`0x5007`/`0xD20C`), Shutter (`0xD20D`), EV Comp (`0xD20E`), ISO (`0xD21E`), Drive Mode (`0xD21D`), Battery (`0xD218`), Recording State (`0xD21F`), Focus Mode/Area (`0xD21B`/`0xD226`), and White Balance; Touch AF (`0xD2DC`); S1/S2 shutter (`0xD2C1`/`0xD2C2`); Movie Record toggle (`0xD2C8`); rule-of-thirds grid overlay; and an adaptive landscape EVF layout with a `196.dp` control rail.
+- **Full Remote Controls:** Dynamic `0x9209`-driven HUD for Aperture (`0x5007`/`0xD20C`), Shutter (`0xD20D`), EV Comp (`0xD20E`), ISO (`0xD21E`), Drive Mode (`0xD21D`), Battery (`0xD218`), Recording State (`0xD21F`), Focus Mode/Area (`0xD21B`/`0xD226`), and White Balance; Touch AF (`0xD2DC`); S1/S2 shutter (`0xD2C1`/`0xD2C2`); Movie Record toggle (`0xD2C8`); rule-of-thirds grid overlay; and an adaptive landscape EVF layout with a dedicated side control rail.
 
 ### 4. Non-Blocking Dual-Slot Media Transfer (`RemoteTransfer` & USB Bulk)
 
@@ -166,7 +177,7 @@ SonyCompanion replaces both with Sony's **`RemoteTransfer` (`0x923B`–`0x923E`)
 - **Camera stays ready to shoot:** Performs `SDIO_Connect(1/2/3)` and `SDIO_GetExtDeviceInfo(0x012C)` _without_ sending `0x9212`.
 - **Dual-slot, newest-first browsing:** `0x923B` scans `slots = listOf(1, 2)` (gracefully handling single-slot bodies); `0x923C` fetches metadata in newest-first 8-date windows (skipping `0xBA82` XML sidecars).
 - **Instant screennails & zero-temp downloads:** `0x923E` returns grid thumbnails (`type=1`) and `1616×1080` viewer screennails (`type=2`). `0x923D` streams full assets in **4 MB chunks** (setting bit `1 << 31` on the final chunk) straight into `MediaStore` (`Pictures/Imports` for JPEG/HEIF/ARW, `Movies/Imports` for MP4/MOV) via `IS_PENDING = 1 → 0`.
-- **USB & Legacy Resilience:** Falls back to legacy PTP/MTP (`0x1004`/`0x1007`/`0x1008`/`0x100A`/`0x1009`/`0x101B`), retries once on 0-byte USB ZLP packets, guards against 32-bit overflows for `>2 GiB` transfers, and enforces a `220 ms` USB reopen cooldown + single `OpenSession` retry to recover from transient `USB bulk OUT failed (-1/16)` errors during rapid `Transfer → Looks → Live` switches.
+- **USB & Legacy Resilience:** Falls back to legacy PTP/MTP (`0x1004`/`0x1007`/`0x1008`/`0x100A`/`0x1009`/`0x101B`), retries once on 0-byte USB ZLP packets, guards against 32-bit overflows for `>2 GiB` transfers, and enforces a brief USB reopen cooldown with an `OpenSession` retry to recover from transient `USB bulk OUT failed (-1/16)` errors during rapid `Transfer → Looks → Live` switches.
 - **Immersive Viewer & EXIF Fallback:** `MediaViewerOverlay` offers `1x–5x` pinch-to-zoom, pan, double-tap zoom (`1x ↔ 2.5x`), EXIF auto-rotation, and an on-demand slide-up EXIF sheet. `MediaMetadataExtractor` falls back to a custom TIFF/IFD0/ExifIFD parser when truncated 512 KB `.ARW` headers point `StripOffsets` past the slice boundary.
 
 ---
@@ -186,7 +197,7 @@ Encrypted camera firmware packages obscure property tables and dynamic enable/di
 ### Full Picture Profiles (`0xD23F`, `0xD0CC`, `0xD0E0`–`0xD0F9`)
 
 - **Slots & User LUTs:** Supports `Off` (`0x00`), `PP1`–`PP11` (`0x01`–`0x0B`; noting `PP7`–`PP9` are omitted on α6700 because S-Log3 moved to _Log Shooting Setting_), and **`PPLUT1`–`PPLUT4`** (`0x41`–`0x44`, Movie/S&Q mode only) paired with User LUT selector `0xD0CC` (`User 1`–`16`).
-- **25 Editable Sub-Parameters (`0xD0E0`–`0xD0F8`):** Black Level (`-15..15`), Gamma (Movie, Still, S-Cinetone, Cine1–4, ITU709, S-Log3, HLG/HLG1–3), Black Gamma Range/Level (auto-locked `en=2` in HLG), Knee Mode/Auto Max/Sensitivity/Manual Point/Slope, Color Mode (standard `0x01..0x09` and HLG-only `BT.2020`/`709`), Saturation (`-32..32`), Color Phase (`-7..7`), 6-axis Color Depth (R/G/B/C/M/Y), and 7 Detail parameters (Level, Adjust Mode, V/H Balance, B/W Balance, Limit, Crispening, Hi-Light Detail), plus Copy PP (`0xD0F9`) and active status flags (`0xD107`/`0xD108`).
+- **25 Editable Sub-Parameters (`0xD0E0`–`0xD0F8`):** Black Level (`-15..15`), Gamma (Movie, Still, S-Cinetone, Cine1–4, ITU709, S-Log3, HLG/HLG1–3), Black Gamma Range/Level (auto-locked `en=2` in HLG), Knee Mode/Auto Max/Sensitivity/Manual Point/Slope, Color Mode (standard `0x01..0x09` and HLG-only `BT.2020`/`709`), Saturation (`-32..32`), Color Phase (`-7..7`), 6-axis Color Depth (R/G/B/C/M/Y), and 7 Detail parameters (Level, Adjust Mode, V/H Balance, B/W Balance, Limit, Crispening, Hi-Light Detail) — alongside mapped protocol constants for Copy PP (`0xD0F9`) and active status flags (`0xD107`/`0xD108`) in `PtpConstants`.
 - **Dependency-Ordered Write Sequence:** Writes `0xD23F` → settle-polls up to `6 × 100 ms` via `0x9209` (fixing a live-discovered transition race when leaving Creative Look) → writes `0xD0E1` Gamma (`80 ms` + re-fetch) → mode selectors (`0xD0E9`/`0xD0E4`/`0xD0F3`/`0xD0E2`, `60 ms` + re-fetch) → remaining enabled parameters (`20 ms` pacing) → White Balance. Camera-locked fields are skipped gracefully with an info note.
 
 ### Shared White Balance & Mutual-Exclusion Blockers
@@ -216,7 +227,7 @@ Rather than rough HSV slider tweaks, both Creative Looks and Picture Profiles pr
 - Exact `sRGB ↔ Linear` transfers and Björn Ottosson `OKLab / OKLCH` matrices.
 - Multiplicative Planckian Kelvin and A–B / G–M white balance gains in linear RGB so pure blacks remain neutral.
 - Official Sony Picture Profile OETFs (`S-Log3`, `S-Log2`, `HLG/HLG1–3`, `Cine1–4`, `S-Cinetone`, `ITU709`, `Movie`, `Still`), `Knee`, `Black Gamma` (HLG-locked), `Black Level`, all 11 `Color Modes`, `Color Phase`, and cosine-weighted 6-axis `Color Depth` (R/G/B/C/M/Y).
-- Shared **10-swatch ColorChecker-inspired comparison strip** (`Blk`, `Shdw`, `Skin`, `Red`, `Gold`, `Leaf`, `Teal`, `Sky`, `Mag`, `HL`) paired with a live `44.dp × 44.dp` **tone-curve mini graph** in the studio editors, cached in bounded 128-entry LRUs for `0 ms` cost when scrolling back over cards.
+- Shared **10-swatch ColorChecker-inspired comparison strip** (`Blk`, `Shdw`, `Skin`, `Red`, `Gold`, `Leaf`, `Teal`, `Sky`, `Mag`, `HL`) paired with a live square **tone-curve mini graph** in the studio editors, cached in bounded 128-entry LRUs for `0 ms` cost when scrolling back over cards.
 
 ### Persistence, SAF Truncation Safety & Empty-Presets Policy
 
@@ -231,9 +242,9 @@ Rather than rough HSV slider tweaks, both Creative Looks and Picture Profiles pr
 SonyCompanion mirrors physical Sony Alpha camera menus with an OLED-first industrial aesthetic:
 
 - **Visual System (`SonyCompanionTheme`):** True OLED black (`#000000`), graphite panels (`#0E0E0E`, `#191919`, `#262626`), hairline borders (`#2B2B2B`), Alpha Orange (`#EB5A1E`) reserved strictly for active states and primary CTAs, sharp `0.dp` corners (`SonyFlatShapes`), bundled **Inter** for UI copy, **JetBrains Mono** (`tnum` tabular numerals, ligatures disabled in raw log viewers) for telemetry/hex codes, the calligraphic Sony `α` mark (`ic_sony_alpha`), and custom 24dp camera-native vectors (`SonyIcons`).
-- **System Integration:** Edge-to-edge dark system bars (even when the phone uses Light mode), Android 15+ Adaptive Refresh Rate (ARR) with soft peak-Hz hint, `PredictiveBackHandler` for multi-screen back navigation, haptic feedback on slider steps and long-press selection, and an all-tab `?` **App & Camera Guide**.
-- **Accidental-Touch & UX Polish:** Plain-language blocker messages (with raw hex details tucked under an expandable _Technical details_ toggle), confirmation modals for destructive actions, `dismissOnClickOutside = false` on complex editors, single-row `34.dp`-aligned **Filter Dropdown** + actions toolbar in Looks, compact 2-row Transfer header, and auto-dismissing status notices (`2.8 s` confirmations / `5.0 s` errors).
-- **Measured Performance Hygiene:** Compose Strong Skipping Mode (`compose_compiler_config.conf` reporting `unknownStableArguments: 0`), `kotlinx.collections.immutable` across UI state with `List<T>` on large gallery collections for `O(1)` referential equality, off-main-thread `TransferCatalogPipeline` and `MediaBitmapStore`, `Path.rewind()` in `ToneCurveMiniGraph`, zero cold-startup `StrictMode` violations, LeakCanary verification in debug builds, and `app/src/main/baseline-prof.txt` (`profileinstaller`).
+- **System Integration:** Edge-to-edge dark system bars (even when the phone uses Light mode), Android 15+ Adaptive Refresh Rate (ARR) with soft peak-Hz hint, `PredictiveBackHandler` for exiting sub-views and multi-select mode (`Advanced Diagnostics` and `Transfer` selection), haptic feedback on slider steps and long-press selection, and an all-tab `?` **App & Camera Guide**.
+- **Accidental-Touch & UX Polish:** Plain-language blocker messages (with raw hex details tucked under an expandable _Technical details_ toggle), confirmation modals for destructive actions, `dismissOnClickOutside = false` on complex editors, a two-row Looks toolbar pairing the Looks/Profiles and transport switches with an aligned **Filter Dropdown** and action bar, a compact 2-row Transfer header, and auto-dismissing status notices.
+- **Measured Performance Hygiene:** Compose Strong Skipping Mode (`compose_compiler_config.conf` reporting `unknownStableArguments: 0`), `kotlinx.collections.immutable` across UI state with `List<T>` on large gallery collections for `O(1)` referential equality, off-main-thread `TransferCatalogPipeline` and `MediaBitmapStore`, reusable Canvas `Path` drawing in `ToneCurveMiniGraph`, zero cold-startup `StrictMode` violations, LeakCanary verification in debug builds, and `app/src/main/baseline-prof.txt` (`profileinstaller`).
 
 ---
 
@@ -268,7 +279,7 @@ Previously, ephemeral CI debug certificates caused Android's legacy installer to
 
 Every push to `main` and pull request runs automated verification via `.github/workflows/android-apk.yml` using `MAJOR.MINOR.<commit-count>` versioning:
 
-- **33 Test Suites Across All 5 Modules:** Pure-JVM tests in `:core:model`; Robolectric SQLite schema migration tests (`v1 → v2 → v3 → v4 → v5` via `MigrationTestHelper`) and JSON recovery tests in `:core:database`; `0x012D`/TLV and `89B`/`95B` GPS encoding tests in `:core:ble`; loopback `PtpIpSession`/`PtpIpDiscovery`, `MediaSessionActor` 3-tier scheduler, `UsbPtpSession`, `SonyCameraColorGuard`, `SonyCreativeLookApplier`, `SonyPictureProfileApplier`, `SonyLiveViewParser`, and EXIF parser tests in `:core:ptp`; plus `ComposeUiSmokeTest`, `SonyLookColorSimulatorTest`, `TransferCatalogPipelineTest`, `CameraConnectionControllerTest`, `DiagnosticsRecorderTest`, `QrScannerDecoderTest`, and `AppUpdaterTest` in `:app`. Opt-in JaCoCo coverage runs with `-Pcoverage=true`.
+- **33 Test Suites Across 4 Test Modules:** Robolectric SQLite schema migration tests (`v2 → v5` via `MigrationTestHelper` plus synthetic `v1 → v2`) and JSON recovery tests in `:core:database`; `0x012D`/TLV and `89B`/`95B` GPS encoding tests in `:core:ble`; loopback `PtpIpSession`/`PtpIpDiscovery`, `MediaSessionActor` 3-tier scheduler & lifecycle, `MediaCatalogScanner`, `SonyCameraColorGuard`, `SonyCreativeLookApplier`, `SonyPictureProfileApplier`, `SonyLiveViewParser`, `SonyRemoteSession`, and EXIF parser tests in `:core:ptp`; plus `ComposeUiSmokeTest`, `SonyLookColorSimulatorTest`, `TransferCatalogPipelineTest`, `CameraConnectionControllerTest`, `LiveViewControllerTest`, `LooksControllerTest`, `DiagnosticsRecorderTest`, `QrScannerDecoderTest`, `ReleaseNotesFormatterTest`, and `AppUpdaterTest` in `:app` (with pure-JVM `:core:model` providing domain models and injectable `AppDispatchers` for deterministic tests). Opt-in JaCoCo coverage runs with `-Pcoverage=true`.
 - **Static Analysis & Lint:** Type-resolved **Detekt `1.23.8` + Compose rules (`0.6.10`)** (`LargeClass ≤ 700`, `InjectDispatcher`, `EmptyCatchBlock`, `SwallowedException`, `SleepInsteadOfDelay`, `ModifierMissing`) and **Android Lint** across every module — zero findings required.
 - **FOSS & Integrity Gates:** CI checks `releaseRuntimeClasspath` for banned proprietary SDKs, verifies `includeInApk = false`, verifies `StarterPresets.defaults()` is empty, and publishes `.apk.sha256` checksums alongside every release APK.
 
